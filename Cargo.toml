@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/browser-host", "crates/app"]
+default-members = ["crates/core", "crates/browser-host"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+# The KDF is unusably slow without optimisation.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.keeforge-core] # key derivation, in tests
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true

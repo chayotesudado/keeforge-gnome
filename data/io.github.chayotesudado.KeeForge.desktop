@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=KeeForge
+GenericName=Password Manager
+Comment=Open and fill passwords from KeePass databases
+Exec=keeforge-gnome %U
+Icon=io.github.chayotesudado.KeeForge
+Terminal=false
+Categories=GNOME;GTK;Utility;Security;
+Keywords=password;keepass;kdbx;login;otp;
+MimeType=application/x-keepass2;x-scheme-handler/keeforge-gnome;
+StartupNotify=true

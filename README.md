@@ -1,0 +1,56 @@
+# KeeForge for GNOME
+
+An unofficial GNOME version of [KeeForge](https://github.com/KeeForge/KeeForge), the KeePass password manager for Apple devices. It is a separate program, written in Rust with GTK 4 and libadwaita, and works with KeeForge's own Firefox add-on without changes to it.
+
+- Opens and saves KeePass databases (KDBX 4) with a password, a key file, or both. KDBX 3.1 databases open read-only.
+- Keeps everything in the file that it does not know about, so other KeePass apps lose nothing.
+- Items, groups, tags, custom fields, attachments, verification codes, search and a password generator.
+- Fills and saves logins in Firefox.
+- Locks after a time without activity and with the screen, and clears copied passwords.
+
+Each change is saved at once. The file is read again first, so changes that another program or a sync service made are kept. The last ten versions are kept in the app's data folder.
+
+## Install
+
+You need Flatpak with the Flathub remote.
+
+    flatpak install --user flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08
+    ./install.sh
+
+`./install.sh --add-source` only adds the build as a source, so that you can install KeeForge from GNOME Software. Run it again after changing the code, and the new version shows up as an update. Keep this folder: the source points to it.
+
+The first line takes about 4.5 GB and is only needed for building. To remove the app: `flatpak uninstall --user io.github.chayotesudado.KeeForge`, then `flatpak remote-delete --user keeforge-local` for the source. Turn Firefox off in Preferences first so that its helper is removed too.
+
+## Firefox
+
+1. In KeeForge, open Preferences → Browsers and turn on Firefox.
+2. Restart Firefox and install [the KeeForge add-on](https://addons.mozilla.org/firefox/addon/keeforge/).
+3. Open a page with a login form, click the key in a field, and choose Pair with KeeForge.
+4. Check that KeeForge shows the same code, and click Allow.
+
+If Firefox is in front, GNOME shows a notification instead of raising KeeForge. Click it to get to the question.
+
+While a database is unlocked, a paired browser gets the logins that match the page's address, and only those. Saving a login always asks in KeeForge. Pairing can be undone in Preferences → Browsers.
+
+## Not there yet
+
+Passkeys, cloud and WebDAV sync, hardware keys, saving KDBX 3.1, website icons, changing the master password, making a database with a key file, showing an item's history, importing, translations, and browsers other than Firefox.
+
+## How it fits together
+
+| Part | What it does |
+| --- | --- |
+| `crates/core` | Database format, editing, one-time codes, and the browser protocol. No GTK. |
+| `crates/app` | The app |
+| `crates/browser-host` | The small program Firefox starts. It passes encrypted messages to the app and cannot read them. |
+
+Firefox may run in its own Flatpak sandbox, where it cannot start programs of the system. The app therefore puts the helper, its manifest and a socket in Firefox's own `native-messaging-hosts` folder. The app has no network access, and sees no files besides the ones you choose and that folder.
+
+    cargo test                                     # the core; KEEFORGE_FUZZ=60 fuzzes for longer
+    cargo build -p keeforge-browser-host && python3 crates/browser-host/tests.py target/debug/keeforge-browser-host
+    scripts/check-keepassxc.sh                     # KeePassXC reads what we write
+    scripts/sdk.sh cargo check -p keeforge-gnome   # the app, inside the GNOME SDK
+
+## License
+
+GPL-3.0-only, like KeeForge. The name, icon and test databases come from that project.

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.chayotesudado.KeeForge</id>
+  <name>KeeForge</name>
+  <summary>Password manager for KeePass databases</summary>
+  <developer id="io.github.chayotesudado"><name>chayotesudado</name></developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>An unofficial GNOME version of KeeForge. It opens and edits KeePass databases, shows verification codes, and fills logins in Firefox through the KeeForge add-on.</p>
+    <p>It has no network access: your passwords stay in the file you choose.</p>
+  </description>
+  <launchable type="desktop-id">io.github.chayotesudado.KeeForge.desktop</launchable>
+  <url type="homepage">https://github.com/KeeForge/KeeForge</url>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="0.1.0" date="2026-12-30"/></releases>
+</component>
