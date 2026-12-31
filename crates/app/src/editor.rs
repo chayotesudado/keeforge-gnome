@@ -4,7 +4,7 @@ use crate::{browsers::save_generator, window::{flat, Window}};
 use adw::prelude::*;
 use gtk::glib;
 use keeforge_core::{generator::generate, otp::Otp, template::{TemplateField, TEMPLATES}, vault::*};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 struct Custom {
     row: adw::ExpanderRow,
@@ -43,6 +43,8 @@ fn add_custom(group: &adw::PreferencesGroup, all: &Rc<RefCell<Vec<Custom>>>, fie
         if let Some(t) = value.delegate().and_downcast::<gtk::Text>() {
             t.set_visibility(!on);
         }
+        // Being hidden is not enough for input methods, which may learn what is typed.
+        value.set_input_purpose(if on { gtk::InputPurpose::Password } else { gtk::InputPurpose::FreeForm });
     };
     hide(&value, field.2);
     let weak = value.downgrade();
@@ -158,16 +160,22 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
     let (weak_group, all, others) = (template_group.downgrade(), filled.clone(), custom.clone());
     let (user, pass, site, code, extra) = (username.downgrade(), password.downgrade(), url.downgrade(), otp.downgrade(), more.downgrade());
     let generated = zeroize::Zeroizing::new(old.password.clone());
+    // Whether the form, not the user, emptied the password.
+    let taken = Rc::new(Cell::new(false));
+    let taken_away = taken.clone();
     kind.connect_selected_notify(move |kind| {
         let (Some(group), Some(user), Some(pass), Some(site), Some(code), Some(extra)) =
             (weak_group.upgrade(), user.upgrade(), pass.upgrade(), site.upgrade(), code.upgrade(), extra.upgrade()) else { return };
         let Some(template) = TEMPLATES.get(kind.selected() as usize) else { return };
         use_fields(&group, &all, &others, template.fields);
         // The password made for a login does not belong in anything else, unless it was changed.
-        if template.login && pass.text().is_empty() {
-            pass.set_text(&generated);
-        } else if !template.login && pass.text() == generated.as_str() {
+        if template.login {
+            if taken.take() && pass.text().is_empty() {
+                pass.set_text(&generated);
+            }
+        } else if pass.text() == generated.as_str() {
             pass.set_text("");
+            taken.set(true);
         }
         // Hidden only while empty, so that nothing is saved unseen.
         let show = template.login || [user.text(), pass.text(), site.text(), code.text()].iter().any(|t| !t.is_empty());
@@ -210,7 +218,7 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
         }
     };
 
-    let done = Rc::new(std::cell::Cell::new(false));
+    let done = Rc::new(Cell::new(false));
     let (weak_w, weak_d, read, original, finished) = (Rc::downgrade(w), dialog.downgrade(), draft.clone(), old.clone(), done.clone());
     // The parent is fixed when the dialog opens; the selection can change behind it.
     let group = w.group_or_root();
@@ -255,11 +263,10 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
 
     // Closing asks first when something was typed. Locking closes without asking.
     dialog.set_can_close(false);
-    let (weak, read, original, pass) = (Rc::downgrade(w), draft, old, password.downgrade());
+    let (weak, read, original) = (Rc::downgrade(w), draft, old);
     dialog.connect_close_attempt(move |dialog| {
         let mut now = read();
-        // Choosing a type without a password takes the generated one away, which is no change by the user.
-        if pass.upgrade().is_some_and(|p| !p.get_visible()) {
+        if taken_away.get() && now.password.is_empty() {
             now.password.clone_from(&original.password);
         }
         if now == original {
@@ -277,7 +284,12 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
         }
     });
     let weak = Rc::downgrade(w);
-    dialog.connect_closed(move |_| ignore(weak.upgrade().map(|w| w.set_editing(false))));
+    let written = notes.buffer().downgrade();
+    dialog.connect_closed(move |_| {
+        // The text view can outlive the dialog. This empties its undo history as well.
+        ignore(written.upgrade().map(|b| b.set_text("")));
+        ignore(weak.upgrade().map(|w| w.set_editing(false)));
+    });
     w.set_editing(true);
     w.show_dialog(&dialog);
     title.grab_focus();
