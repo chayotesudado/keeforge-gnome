@@ -17,7 +17,6 @@
     <release version="1.2.0" date="2026-12-31">
       <description>
         <p>Passkeys: sign in to websites with the passkeys in your database and save new ones, with the new KeeForge Passkeys add-on for Firefox.</p>
-        <p>Existing cards, bank accounts and documents open with the fields of their type.</p>
       </description>
     </release>
     <release version="1.1.0" date="2026-12-30">
