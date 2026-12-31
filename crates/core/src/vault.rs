@@ -189,7 +189,7 @@ impl<'a> Entry<'a> {
 fn is_custom(name: &str) -> bool {
     !STANDARD.contains(&name) && !is_otp_field(name) && !name.starts_with("KPEX_PASSKEY_")
 }
-fn is_otp_field(name: &str) -> bool {
+pub(crate) fn is_otp_field(name: &str) -> bool {
     matches!(name, "otp" | "TOTP Seed" | "TOTP Settings") || name.starts_with("TimeOtp-")
 }
 

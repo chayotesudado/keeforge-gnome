@@ -3,7 +3,7 @@ use crate::ignore;
 use crate::{browsers::save_generator, window::{flat, Window}};
 use adw::prelude::*;
 use gtk::glib;
-use keeforge_core::{generator::generate, otp::Otp, template::{TemplateField, TEMPLATES}, vault::*};
+use keeforge_core::{generator::generate, otp::Otp, template::{recognise, TemplateField, TEMPLATES}, vault::*};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
 struct Custom {
@@ -13,8 +13,19 @@ struct Custom {
     protected: adw::SwitchRow,
 }
 
-/// The fields a template added. One left empty is not saved.
-type Filled = Rc<RefCell<Vec<(&'static TemplateField, adw::EntryRow)>>>;
+/// A field of a template. One left empty is not saved.
+struct Filled {
+    name: &'static str,
+    row: adw::EntryRow,
+    protected: bool,
+    /// The entry already had it without a value, and keeps it.
+    kept: bool,
+}
+impl Filled {
+    fn is_written(&self) -> bool {
+        self.kept || !self.row.text().is_empty()
+    }
+}
 
 fn dialog_page(title: &str, confirm: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
     let dialog = adw::Dialog::builder().title(title).content_width(500).content_height(640).build();
@@ -68,24 +79,26 @@ fn add_custom(group: &adw::PreferencesGroup, all: &Rc<RefCell<Vec<Custom>>>, fie
 }
 
 /// Swaps the fields of the last template for new ones. What was filled in stays, and a name
-/// already in use is not added twice.
-fn use_fields(group: &adw::PreferencesGroup, filled: &Filled, custom: &RefCell<Vec<Custom>>, fields: &'static [TemplateField]) {
+/// already in use is not added twice. `present` are the entry's own values and their protection.
+fn use_fields(group: &adw::PreferencesGroup, filled: &RefCell<Vec<Filled>>, custom: &RefCell<Vec<Custom>>, fields: &'static [TemplateField], present: &[(String, String, bool)]) {
     let mut filled = filled.borrow_mut();
-    filled.retain(|(_, row)| {
-        let keep = !row.text().is_empty();
-        if !keep {
-            group.remove(row);
+    filled.retain(|f| {
+        if !f.is_written() {
+            group.remove(&f.row);
         }
-        keep
+        f.is_written()
     });
     for f in fields {
-        if filled.iter().any(|(old, _)| old.name == f.name) || custom.borrow().iter().any(|c| c.name.text().trim() == f.name) {
+        if filled.iter().any(|old| old.name == f.name) || custom.borrow().iter().any(|c| c.name.text().trim() == f.name) {
             continue;
         }
-        let row = if f.protected { adw::PasswordEntryRow::new().upcast() } else { adw::EntryRow::new() };
+        let own = present.iter().find(|p| p.0 == f.name);
+        let protected = own.map_or(f.protected, |p| p.2);
+        let row = if protected { adw::PasswordEntryRow::new().upcast() } else { adw::EntryRow::new() };
         row.set_title(f.label);
+        row.set_text(own.map_or("", |p| &p.1));
         group.add(&row);
-        filled.push((f, row));
+        filled.push(Filled { name: f.name, row, protected, kept: own.is_some_and(|p| p.1.is_empty()) });
     }
     group.set_visible(!filled.is_empty());
 }
@@ -93,17 +106,17 @@ fn use_fields(group: &adw::PreferencesGroup, filled: &Filled, custom: &RefCell<V
 /// Edits the entry, or makes a new one in the selected group.
 pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
     let old = match id {
-        Some(_) => match w.with_entry(|_, e| (EntryDraft::from_entry(&e), e.otp().is_some())) {
+        Some(_) => match w.with_entry(|_, e| (EntryDraft::from_entry(&e), e.otp().is_some(), recognise(&e))) {
             Some(d) => d,
             None => return,
         },
-        None => (EntryDraft { password: generate(&w.app.upgrade().unwrap().settings.borrow().generator()).to_string(), ..Default::default() }, false),
+        None => (EntryDraft { password: generate(&w.app.upgrade().unwrap().settings.borrow().generator()).to_string(), ..Default::default() }, false, 0),
     };
-    let (old, had_otp) = old;
+    let (old, had_otp, start) = old;
     let (dialog, page, save) = dialog_page(if id.is_some() { "Edit Item" } else { "New Item" }, "_Save");
 
     let main = adw::PreferencesGroup::new();
-    let kind = adw::ComboRow::builder().title("Type").model(&gtk::StringList::new(&TEMPLATES.each_ref().map(|t| t.label))).visible(id.is_none()).build();
+    let kind = adw::ComboRow::builder().title("Type").model(&gtk::StringList::new(&TEMPLATES.each_ref().map(|t| t.label))).selected(start as u32).build();
     main.add(&kind);
     let title = adw::EntryRow::builder().title("Title").text(&old.title).build();
     let username = adw::EntryRow::builder().title("User Name").text(&old.username).build();
@@ -125,7 +138,7 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
 
     // A template's own fields are what the item is for, so they come first.
     let template_group = adw::PreferencesGroup::builder().visible(false).build();
-    let filled: Filled = Default::default();
+    let filled: Rc<RefCell<Vec<Filled>>> = Default::default();
     page.add(&template_group);
 
     let more = adw::PreferencesGroup::new();
@@ -148,9 +161,6 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
 
     let fields = adw::PreferencesGroup::builder().title("Other Fields").build();
     let custom: Rc<RefCell<Vec<Custom>>> = Default::default();
-    for (n, v, p) in &old.custom {
-        add_custom(&fields, &custom, (n, v, *p), false);
-    }
     let add = flat("list-add-symbolic", "Add Field");
     let (weak, all) = (fields.downgrade(), custom.clone());
     add.connect_clicked(move |_| ignore(weak.upgrade().map(|g| add_custom(&g, &all, ("", "", false), true))));
@@ -159,32 +169,45 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
 
     let (weak_group, all, others) = (template_group.downgrade(), filled.clone(), custom.clone());
     let (user, pass, site, code, extra) = (username.downgrade(), password.downgrade(), url.downgrade(), otp.downgrade(), more.downgrade());
-    let generated = zeroize::Zeroizing::new(old.password.clone());
+    // Only a new item has one. The password of an existing item is the user's.
+    let generated = id.is_none().then(|| zeroize::Zeroizing::new(old.password.clone()));
     // Whether the form, not the user, emptied the password.
     let taken = Rc::new(Cell::new(false));
     let taken_away = taken.clone();
-    kind.connect_selected_notify(move |kind| {
+    let apply = move |selected: u32, present: &[(String, String, bool)]| {
         let (Some(group), Some(user), Some(pass), Some(site), Some(code), Some(extra)) =
             (weak_group.upgrade(), user.upgrade(), pass.upgrade(), site.upgrade(), code.upgrade(), extra.upgrade()) else { return };
-        let Some(template) = TEMPLATES.get(kind.selected() as usize) else { return };
-        use_fields(&group, &all, &others, template.fields);
+        let Some(template) = TEMPLATES.get(selected as usize) else { return };
+        use_fields(&group, &all, &others, template.fields, present);
         // The password made for a login does not belong in anything else, unless it was changed.
-        if template.login {
-            if taken.take() && pass.text().is_empty() {
-                pass.set_text(&generated);
+        if let Some(generated) = &generated {
+            if template.login {
+                if taken.take() && pass.text().is_empty() {
+                    pass.set_text(generated);
+                }
+            } else if pass.text() == generated.as_str() {
+                pass.set_text("");
+                taken.set(true);
             }
-        } else if pass.text() == generated.as_str() {
-            pass.set_text("");
-            taken.set(true);
         }
         // Hidden only while empty, so that nothing is saved unseen.
-        let show = template.login || [user.text(), pass.text(), site.text(), code.text()].iter().any(|t| !t.is_empty());
+        let show = template.login || had_otp || [user.text(), pass.text(), site.text(), code.text()].iter().any(|t| !t.is_empty());
         user.set_visible(show);
         pass.set_visible(show);
         site.set_visible(show);
         code.set_visible(show);
         extra.set_description(show.then_some(otp_help));
-    });
+    };
+    apply(start as u32, &old.custom);
+    // Whatever the type did not take. A name found twice keeps its second place here.
+    let mut taken_names: Vec<_> = filled.borrow().iter().map(|f| f.name).collect();
+    for (n, v, p) in &old.custom {
+        match taken_names.iter().position(|t| t == n) {
+            Some(i) => ignore(taken_names.remove(i)),
+            None => add_custom(&fields, &custom, (n, v, *p), false),
+        }
+    }
+    kind.connect_selected_notify(move |kind| apply(kind.selected(), &[]));
 
     let draft = {
         let old = old.clone();
@@ -211,13 +234,15 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
                     remove_otp.is_active().then(String::new)
                 },
                 expires: old.expires,
-                custom: filled.borrow().iter().filter(|(_, row)| !row.text().is_empty()).map(|(f, row)| (f.name.to_owned(), row.text().into(), f.protected))
+                custom: filled.borrow().iter().filter(|f| f.is_written()).map(|f| (f.name.to_owned(), f.row.text().into(), f.protected))
                     .chain(custom.borrow().iter().map(|c| (c.name.text().trim().to_owned(), c.value.text().into(), c.protected.is_active())))
                     .collect(),
             }
         }
     };
 
+    // As the form gives it: the order of the fields can differ from the entry's.
+    let old = draft();
     let done = Rc::new(Cell::new(false));
     let (weak_w, weak_d, read, original, finished) = (Rc::downgrade(w), dialog.downgrade(), draft.clone(), old.clone(), done.clone());
     // The parent is fixed when the dialog opens; the selection can change behind it.

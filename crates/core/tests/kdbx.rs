@@ -225,3 +225,26 @@ fn templates() {
     assert_eq!(v.search("CardHolderName").len(), 1);
     assert!(v.search("CardNumber").is_empty());
 }
+
+#[test]
+fn recognising_templates() {
+    use keeforge_core::template::{recognise, TEMPLATES};
+    let mut v = Vault::create("x");
+    let mut kind = |d: EntryDraft| {
+        let id = v.add_entry(v.root().uuid(), &d).unwrap();
+        recognise(&v.entry(id).unwrap())
+    };
+    let with = |names: &[&str]| EntryDraft { custom: names.iter().map(|n| (n.to_string(), "1".into(), false)).collect(), ..Default::default() };
+    for (i, t) in TEMPLATES.iter().enumerate().filter(|t| !t.1.fields.is_empty()) {
+        assert_eq!(kind(with(&t.fields.iter().map(|f| f.name).collect::<Vec<_>>())), i);
+    }
+    assert_eq!([kind(with(&["CVV"])), kind(with(&["PIN", "IBAN"])), kind(with(&["Expiry", "IssueDate"])), kind(with(&["PIN"]))], [1, 2, 3, 1]);
+    assert_eq!(kind(EntryDraft { notes: "n".into(), ..Default::default() }), 4);
+    assert_eq!([kind(with(&[])), kind(with(&["Something"]))], [0, 0]);
+    // Whatever has a part of a login stays one, so that none of it is out of sight.
+    assert_eq!(kind(EntryDraft { username: "u".into(), ..with(&["CardNumber"]) }), 0);
+    assert_eq!(kind(EntryDraft { password: "p".into(), notes: "n".into(), ..with(&["PIN"]) }), 0);
+    assert_eq!(kind(EntryDraft { url: "example.com".into(), ..with(&["PIN"]) }), 0);
+    assert_eq!(kind(EntryDraft { otp: Some("GEZDGNBV".into()), ..with(&["PIN"]) }), 0);
+    assert_eq!(kind(with(&["PIN", "KP2A_URL"])), 0);
+}
