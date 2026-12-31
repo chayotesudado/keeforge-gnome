@@ -4,11 +4,13 @@ use crate::{app::App, settings};
 use adw::prelude::*;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use gtk::{gio, glib};
-use keeforge_core::bridge::{sanitized, Event, Server, FIREFOX_EXTENSION, HOST_BINARY, HOST_NAME};
-use std::{collections::HashMap, fs, io::{self, Read, Write}, os::unix::fs::{OpenOptionsExt, PermissionsExt}, path::PathBuf, rc::Rc};
+use keeforge_core::bridge::{passkeys::{Answer, Question, Row}, sanitized, Event, Server, FIREFOX_EXTENSION, HOST_BINARY, HOST_NAME, PASSKEY_EXTENSION};
+use std::{collections::HashMap, fs, io::{self, Read, Write}, os::unix::fs::{OpenOptionsExt, PermissionsExt}, path::PathBuf, rc::Rc, sync::mpsc::Sender};
 use x25519_dalek::StaticSecret;
 
 pub const ADDON: &str = "https://addons.mozilla.org/firefox/addon/keeforge/";
+
+pub const RELEASES: &str = "https://github.com/chayotesudado/keeforge-gnome/releases";
 
 pub struct Target {
     pub id: &'static str,
@@ -72,7 +74,7 @@ impl Target {
             "description": "KeeForge",
             "path": self.seen_folder().join(HOST_BINARY),
             "type": "stdio",
-            "allowed_extensions": [FIREFOX_EXTENSION],
+            "allowed_extensions": [FIREFOX_EXTENSION, PASSKEY_EXTENSION],
         });
         place(&format!("{HOST_NAME}.json"), serde_json::to_string_pretty(&manifest)?.as_bytes(), 0o644)
     }
@@ -165,7 +167,7 @@ impl App {
                 let name = if name.is_empty() { "A browser".into() } else { name };
                 let dialog = adw::AlertDialog::new(
                     Some("Pair Browser?"),
-                    Some(&format!("“{name}” asks to fill logins from KeeForge. Allow this only if you started it and the add-on shows the same code.")),
+                    Some(&format!("“{name}” asks to use KeeForge to sign you in. Allow this only if you started it and the add-on shows the same code.")),
                 );
                 let label = gtk::Label::builder().label(format!("{} {}", &code[..3], &code[3..])).css_classes(["title-1", "numeric"]).build();
                 dialog.set_extra_child(Some(&label));
@@ -195,6 +197,17 @@ impl App {
                     ignore(answer.send(chosen.filter(|_| r == "yes")));
                 });
                 self.ask(ticket, dialog);
+            }
+            Event::AskPasskey { ticket, question, answer } => self.ask_passkey(ticket, question, answer),
+            Event::SavePasskey { db, destination, passkey, done } => {
+                let Some(window) = self.window_of(db) else { return ignore(done.send(false)) };
+                glib::spawn_future_local(async move {
+                    let saved = window.edit(move |v| destination.save(v, &passkey)).await;
+                    if saved.is_some() {
+                        window.toast("Passkey saved");
+                    }
+                    ignore(done.send(saved.is_some()));
+                });
             }
             Event::Withdraw { ticket } => {
                 if let Some(d) = self.questions.borrow_mut().remove(&ticket).and_then(|d| d.upgrade()) {
@@ -232,6 +245,58 @@ impl App {
                 }
             }
         }
+    }
+
+    fn ask_passkey(self: &Rc<Self>, ticket: u64, question: Question, answer: Sender<Answer>) {
+        let (heading, body, yes, rows, suggested) = match question {
+            Question::Unlock { host } => ("Unlock to Use Passkeys?", format!("{host} asks for a passkey, and KeeForge is locked."), "_Unlock", vec![], 0),
+            Question::SignIn { host, passkeys } => ("Sign In With Passkey?", format!("{host} asks you to sign in."), "_Sign In", passkeys, 0),
+            Question::Create { host, username, places, suggested } => {
+                let user = if username.is_empty() { String::new() } else { format!(" for “{username}”") };
+                ("Save Passkey?", format!("{host} wants to create a passkey{user}."), "_Save", places, suggested)
+            }
+            Question::Exists { host } => ("Passkey Already Saved", format!("KeeForge already has a passkey for this account on {host}."), "_OK", vec![], 0),
+        };
+        let dialog = adw::AlertDialog::new(Some(heading), Some(&body));
+        let saving = yes == "_Save";
+        let text = |r: &Row| if r.detail.is_empty() { r.title.clone() } else { format!("{} — {}", r.title, r.detail) };
+        let combo = (rows.len() > 1).then(|| {
+            let names: Vec<_> = rows.iter().map(text).collect();
+            let names: Vec<_> = names.iter().map(String::as_str).collect();
+            let title = if saving { "Save In" } else { "Passkey" };
+            let combo = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(&names)).build();
+            combo.set_selected(suggested as u32);
+            combo
+        });
+        let shown = combo.clone().map(|c| c.upcast::<gtk::Widget>()).or_else(|| rows.first().map(|r| crate::window::row(&r.title, &r.detail).upcast()));
+        if let Some(shown) = shown {
+            let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+            list.append(&shown);
+            dialog.set_extra_child(Some(&list));
+        }
+        dialog.add_responses(&[("no", "_Cancel"), ("elsewhere", "Use _Another Device"), ("yes", yes)]);
+        dialog.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
+        // It can appear while someone types.
+        dialog.set_default_response(Some("no"));
+        dialog.set_close_response("no");
+        let window = self.front_window();
+        let hidden = !window.window.is_visible();
+        let (combo, weak) = (combo.map(|c| c.downgrade()), window.window.downgrade());
+        let unlocking = yes == "_Unlock";
+        dialog.connect_response(None, move |_, r| {
+            let chosen = combo.as_ref().and_then(|c| c.upgrade()).map_or(0, |c| c.selected() as usize);
+            let reply = match r {
+                "yes" => Answer::Choose(chosen),
+                "elsewhere" => Answer::Elsewhere,
+                _ => Answer::Cancel,
+            };
+            // Back into the background, unless there is more to see: the unlock page, or how saving went.
+            if hidden && !(r == "yes" && (saving || unlocking)) {
+                ignore(weak.upgrade().map(|w| w.set_visible(false)));
+            }
+            ignore(answer.send(reply));
+        });
+        self.ask(ticket, dialog);
     }
 
     fn ask(self: &Rc<Self>, ticket: u64, dialog: adw::AlertDialog) {

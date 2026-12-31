@@ -11,11 +11,13 @@ argon2 = "0.5"
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 chacha20 = "0.9"
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 flate2 = "1"
 hkdf = "0.12"
 hmac = "0.12"
 idna = "1"
 libc = "0.2"
+p256 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8"] }
 psl = "2"
 quick-xml = "0.41"
 rand = "0.8"

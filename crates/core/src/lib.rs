@@ -3,6 +3,7 @@ pub mod bridge;
 pub mod generator;
 pub mod kdbx;
 pub mod otp;
+pub mod passkey;
 pub mod refs;
 pub mod sites;
 pub mod store;

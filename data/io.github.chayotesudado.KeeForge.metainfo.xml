@@ -7,13 +7,19 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <description>
-    <p>An unofficial GNOME version of KeeForge. It opens and edits KeePass databases, shows verification codes, and fills logins in Firefox through the KeeForge add-on.</p>
+    <p>An unofficial GNOME version of KeeForge. It opens and edits KeePass databases, shows verification codes, and fills logins and signs in with passkeys in Firefox through add-ons.</p>
     <p>It has no network access: your passwords stay in the file you choose.</p>
   </description>
   <launchable type="desktop-id">io.github.chayotesudado.KeeForge.desktop</launchable>
   <url type="homepage">https://github.com/chayotesudado/keeforge-gnome</url>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.2.0" date="2026-12-31">
+      <description>
+        <p>Passkeys: sign in to websites with the passkeys in your database and save new ones, with the new KeeForge Passkeys add-on for Firefox.</p>
+        <p>Existing cards, bank accounts and documents open with the fields of their type.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-30">
       <description>
         <p>New items can be a credit card, bank account, identity document or secure note, each with its own fields.</p>

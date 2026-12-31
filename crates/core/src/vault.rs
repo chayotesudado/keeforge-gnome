@@ -3,6 +3,7 @@
 use crate::{
     kdbx::{CompositeKey, Database, Error},
     otp::Otp,
+    passkey::{is_passkey_field, PasskeyFields},
     xml::{is_xml_char, Elem},
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -151,7 +152,7 @@ impl<'a> Entry<'a> {
         Otp::from_entry(self)
     }
     pub fn has_passkey(&self) -> bool {
-        self.fields().any(|f| f.name.starts_with("KPEX_PASSKEY_"))
+        self.fields().any(|f| is_passkey_field(f.name))
     }
     fn time(&self, name: &str) -> Option<i64> {
         decode_time(self.0.child("Times")?.child_text(name))
@@ -187,7 +188,7 @@ impl<'a> Entry<'a> {
 }
 
 fn is_custom(name: &str) -> bool {
-    !STANDARD.contains(&name) && !is_otp_field(name) && !name.starts_with("KPEX_PASSKEY_")
+    !STANDARD.contains(&name) && !is_otp_field(name) && !is_passkey_field(name)
 }
 pub(crate) fn is_otp_field(name: &str) -> bool {
     matches!(name, "otp" | "TOTP Seed" | "TOTP Settings") || name.starts_with("TimeOtp-")
@@ -341,6 +342,12 @@ fn set_string(e: &mut Elem, name: &str, value: &str, protected: Option<bool>) {
         |i| i + 1,
     );
     e.kids.insert(at, string_elem(name, value, protected.unwrap_or(name == "Password")));
+}
+
+impl PasskeyFields {
+    fn write(&self, e: &mut Elem) {
+        self.0.iter().for_each(|(name, value, protected)| set_string(e, name, value, Some(*protected)));
+    }
 }
 
 #[derive(Clone)]
@@ -512,6 +519,30 @@ impl Vault {
     pub fn update_entry(&mut self, id: Uuid, draft: &EntryDraft) -> Result<(), Error> {
         draft.validate()?;
         self.edit_entry(id, |e| Self::apply_draft(e, draft))
+    }
+
+    /// Stores a passkey in an entry that has none. One that is there may be the only way into an
+    /// account, so it is never replaced.
+    pub fn add_passkey(&mut self, id: Uuid, passkey: &PasskeyFields) -> Result<(), Error> {
+        if !passkey.0.iter().all(|f| f.1.chars().all(is_xml_char)) {
+            return Err(Error::InvalidText);
+        }
+        if self.entry(id).ok_or(Error::NotFound)?.has_passkey() {
+            return Err(Error::HasPasskey);
+        }
+        self.edit_entry(id, |e| passkey.write(e))
+    }
+    /// A new entry with a passkey.
+    pub fn add_entry_with_passkey(&mut self, group: Uuid, draft: &EntryDraft, passkey: &PasskeyFields) -> Result<Uuid, Error> {
+        let id = self.add_entry(group, draft)?;
+        self.add_passkey(id, passkey)?;
+        // It was never without, so there is no earlier version to keep.
+        self.elem_mut("Entry", id)?.child_mut("History").into_iter().for_each(|h| h.kids.clear());
+        Ok(id)
+    }
+    /// Takes the passkey out of an entry. The version before stays in its history.
+    pub fn remove_passkey(&mut self, id: Uuid) -> Result<(), Error> {
+        self.edit_entry(id, |e| e.kids.retain(|k| k.name != "String" || !is_passkey_field(k.child_text("Key"))))
     }
 
     fn edit_entry(&mut self, id: Uuid, change: impl FnOnce(&mut Elem)) -> Result<(), Error> {

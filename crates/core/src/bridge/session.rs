@@ -202,7 +202,7 @@ impl Session {
                 Ok(Step::Established {
                     client: client.into(),
                     reply: json!({"v": 1, "t": "hello", "eph": B64.encode(PublicKey::from(&eph)),
-                        "app": self.version, "features": ["generate", "save"]}),
+                        "app": self.version, "features": ["generate", "save", "passkeys"]}),
                 })
             }
             ("msg", State::Established(cipher)) => {

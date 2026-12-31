@@ -56,6 +56,7 @@ pub enum Error {
     ReadOnly,
     TooLarge,
     NotFound,
+    HasPasskey,
     /// What was written did not read back identically; the file was not replaced.
     VerifyFailed,
 }
@@ -80,6 +81,7 @@ impl std::fmt::Display for Error {
             Error::ReadOnly => f.write_str("KDBX 3 databases can only be opened read-only"),
             Error::TooLarge => f.write_str("The database is too large"),
             Error::NotFound => f.write_str("The item no longer exists"),
+            Error::HasPasskey => f.write_str("The item already has a passkey"),
             Error::VerifyFailed => f.write_str("The saved data failed its check, so the file was left unchanged"),
         }
     }

@@ -1,5 +1,8 @@
 //! Answers one connection's requests from the open databases.
-use super::{sanitized, MAX_TO_EXTENSION};
+use super::{
+    passkeys::{self, Request},
+    sanitized, MAX_TO_EXTENSION,
+};
 use crate::{
     refs,
     sites::{match_urls, valid_origin, Match, SiteHost},
@@ -8,7 +11,10 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -73,6 +79,8 @@ pub enum Outcome {
     Unlock { db: Option<Uuid>, reply: Value },
     /// Ask the user; the answer goes to `finish_save`.
     AskSave(Save),
+    /// Ask the user; the answer goes to `finish_passkey`.
+    AskPasskey(Request),
 }
 
 pub struct Handler {
@@ -86,14 +94,17 @@ pub struct Handler {
     saves: Allowance,
     credentials: Vec<Instant>,
     saving: Option<u64>,
+    passkeys: Allowance,
+    /// The passkey request in hand, and the flag that withdraws it.
+    passkey: Option<(u64, Arc<AtomicBool>)>,
 }
 
-type Refusal = &'static str;
+pub(super) type Refusal = &'static str;
 
 pub fn failure(id: u64, code: Refusal) -> Value {
     json!({"id": id, "ok": false, "error": code})
 }
-fn success(id: u64, fields: Value) -> Value {
+pub(super) fn success(id: u64, fields: Value) -> Value {
     let mut v = json!({"id": id, "ok": true});
     if let (Some(v), Value::Object(f)) = (v.as_object_mut(), fields) {
         v.extend(f);
@@ -116,14 +127,14 @@ fn eligible<'a>(db: &'a OpenDatabase) -> Vec<Entry<'a>> {
 }
 
 /// The user name as it may be shown without revealing anything protected.
-fn shown_username(vault: &Vault, e: &Entry) -> Option<String> {
+pub(super) fn shown_username(vault: &Vault, e: &Entry) -> Option<String> {
     if e.is_protected("UserName") {
         return None;
     }
     refs::resolve(vault, e.username(), false)
 }
 
-fn can_take_login(db: &OpenDatabase) -> bool {
+pub(super) fn can_take_login(db: &OpenDatabase) -> bool {
     db.fill && !db.busy && db.vault.as_ref().is_some_and(|v| !v.is_read_only())
 }
 
@@ -160,10 +171,12 @@ impl Handler {
             saves: Allowance::new(3, 12_000),
             credentials: vec![],
             saving: None,
+            passkeys: Allowance::new(5, 3000),
+            passkey: None,
         }
     }
 
-    fn databases(&self) -> Vec<OpenDatabase> {
+    pub(super) fn databases(&self) -> Vec<OpenDatabase> {
         self.registry.lock().unwrap().clone()
     }
 
@@ -171,7 +184,7 @@ impl Handler {
     pub fn handle(&mut self, body: &[u8], generator: &dyn Fn() -> String) -> Result<Outcome, ()> {
         let v: Value = serde_json::from_slice(body).map_err(|_| ())?;
         let id = v.get("id").and_then(Value::as_u64).filter(|i| *i <= MAX_ID).ok_or(())?;
-        if self.saving == Some(id) {
+        if self.saving == Some(id) || self.passkey.as_ref().is_some_and(|p| p.0 == id) {
             return Err(());
         }
         let string = |name: &str| v.get(name).and_then(Value::as_str).ok_or(());
@@ -275,8 +288,33 @@ impl Handler {
                     },
                 }))
             }
+            kind @ ("passkey-get" | "passkey-create") => {
+                if self.passkey.is_some() || !self.passkeys.admit(now) {
+                    return limited;
+                }
+                match passkeys::parse(&v, id, kind == "passkey-create") {
+                    Ok(r) => {
+                        self.passkey = Some((id, r.cancelled.clone()));
+                        Ok(Outcome::AskPasskey(r))
+                    }
+                    Err(Some(refusal)) => done(Err(refusal)),
+                    Err(None) => Err(()),
+                }
+            }
+            // The page gave up. The next request may follow at once, before the question is gone.
+            "passkey-cancel" => {
+                if let Some((_, cancelled)) = self.passkey.take() {
+                    cancelled.store(true, Ordering::SeqCst);
+                }
+                done(Ok(json!({})))
+            }
             _ => Err(()),
         }
+    }
+
+    pub fn finish_passkey(&mut self, id: u64, result: Result<Value, Refusal>) -> Value {
+        self.passkey.take_if(|p| p.0 == id);
+        result.map_or_else(|c| failure(id, c), |f| success(id, f))
     }
 
     /// Checks again after the user chose `db`, and gives the login to write there.
@@ -367,7 +405,7 @@ impl Handler {
 }
 
 /// A long host keeps its end, where the registrable domain is.
-fn prompt_host(host: &str) -> String {
+pub(super) fn prompt_host(host: &str) -> String {
     let n = host.chars().count();
     if n <= 64 { host.into() } else { format!("…{}", host.chars().skip(n - 63).collect::<String>()) }
 }

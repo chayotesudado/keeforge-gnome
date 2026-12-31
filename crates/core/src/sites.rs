@@ -79,6 +79,10 @@ fn is_ip(host: &str) -> bool {
         || last.strip_prefix("0x").is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+pub(crate) fn registrable_domain(host: &str) -> Option<&str> {
+    registrable(host)
+}
+
 fn registrable(host: &str) -> Option<&str> {
     if is_ip(host) || host.split('.').filter(|l| !l.is_empty()).count() < 2 {
         return None;

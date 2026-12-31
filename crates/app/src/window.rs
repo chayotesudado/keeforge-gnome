@@ -544,7 +544,7 @@ impl Window {
         content.append(&unlock);
         content.append(&other);
         let clamp = adw::Clamp::builder().maximum_size(400).child(&content).build();
-        let status = adw::StatusPage::builder().icon_name("channel-secure-symbolic").title(glib::markup_escape_text(&recent.name)).description(glib::markup_escape_text(&shown_path(path))).child(&clamp).build();
+        let status = adw::StatusPage::builder().icon_name(crate::app::ID).title(glib::markup_escape_text(&recent.name)).description(glib::markup_escape_text(&shown_path(path))).child(&clamp).build();
         self.unlock.set_child(Some(&page_with_header(&status)));
         self.window.set_title(Some(&recent.name));
 
@@ -798,7 +798,7 @@ impl Window {
             });
         });
     }
-    fn confirm(&self, heading: &str, body: &str, verb: &str, yes: impl FnOnce() + 'static) {
+    pub fn confirm(&self, heading: &str, body: &str, verb: &str, yes: impl FnOnce() + 'static) {
         let dialog = adw::AlertDialog::new(Some(heading), Some(body));
         dialog.add_responses(&[("no", "_Cancel"), ("yes", verb)]);
         dialog.set_response_appearance("yes", adw::ResponseAppearance::Destructive);

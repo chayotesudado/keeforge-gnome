@@ -301,7 +301,7 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
         let d = read();
         let mut names: Vec<_> = d.custom.iter().map(|c| c.0.as_str()).collect();
         names.sort();
-        let reserved = |n: &str| ["Title", "UserName", "Password", "URL", "Notes", "otp", "TOTP Seed", "TOTP Settings"].contains(&n) || n.starts_with("TimeOtp-") || n.starts_with("KPEX_PASSKEY_");
+        let reserved = |n: &str| ["Title", "UserName", "Password", "URL", "Notes", "otp", "TOTP Seed", "TOTP Settings"].contains(&n) || n.starts_with("TimeOtp-") || keeforge_core::passkey::is_passkey_field(n);
         if names.iter().any(|n| n.is_empty() || reserved(n)) || names.windows(2).any(|n| n[0] == n[1]) {
             return w.toast("Each field needs its own name, different from the standard fields");
         }

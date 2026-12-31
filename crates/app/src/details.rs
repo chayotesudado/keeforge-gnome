@@ -3,7 +3,7 @@ use crate::ignore;
 use crate::window::{flat, row, shortened, Window};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use keeforge_core::{refs, sites::SiteHost, template, vault::*};
+use keeforge_core::{passkey::Passkey, refs, sites::SiteHost, template, vault::*};
 use std::rc::Rc;
 
 const HIDDEN: &str = "••••••••••";
@@ -59,6 +59,45 @@ fn code_row(w: &Rc<Window>, otp: keeforge_core::otp::Otp) -> adw::ActionRow {
     r
 }
 
+fn passkey_row(w: &Rc<Window>, e: &Entry, writable: bool) -> adw::ActionRow {
+    let passkey = Passkey::from_entry(e);
+    let (site, text) = match &passkey {
+        None => (String::new(), "Incomplete, so it cannot be used".into()),
+        Some(p) => {
+            let mut text = p.relying_party.to_owned();
+            if !p.username.is_empty() {
+                text = format!("{} on {text}", p.username);
+            }
+            if !p.can_sign() {
+                text += if p.is_rsa() { "\nRSA keys are kept, but cannot be used here" } else { "\nIts key could not be read. It is kept as it is." };
+            }
+            (p.relying_party.to_owned(), text)
+        }
+    };
+    let r = row("Passkey", &text);
+    r.add_css_class("property");
+    if writable {
+        let remove = flat("user-trash-symbolic", "Remove Passkey");
+        let (weak, id) = (Rc::downgrade(w), e.uuid());
+        remove.connect_clicked(move |_| {
+            let Some(w) = weak.upgrade() else { return };
+            let site = if site.is_empty() { "its website".into() } else { shortened(&site).into_owned() };
+            let body = format!("You will no longer be able to sign in to {site} with it. Remove it from your account there too, and check that you have another way in. An earlier version of this item still holds it.");
+            let weak = weak.clone();
+            w.confirm("Remove Passkey?", &body, "_Remove", move || {
+                let Some(w) = weak.upgrade() else { return };
+                glib::spawn_future_local(async move {
+                    if w.edit(move |v| v.remove_passkey(id)).await.is_some() {
+                        w.toast("Passkey removed");
+                    }
+                });
+            });
+        });
+        r.add_suffix(&remove);
+    }
+    r
+}
+
 pub fn build(w: &Rc<Window>, vault: &Vault, e: Entry) -> adw::ToolbarView {
     let page = adw::PreferencesPage::new();
     // The value, and whether it is hidden: it is when a reference leads to something protected.
@@ -92,7 +131,7 @@ pub fn build(w: &Rc<Window>, vault: &Vault, e: Entry) -> adw::ToolbarView {
         any = true;
     }
     if e.has_passkey() {
-        login.add(&row("Passkey", "Saved by another app. KeeForge keeps it, but cannot use it yet."));
+        login.add(&passkey_row(w, &e, !vault.is_read_only()));
         any = true;
     }
     if any {

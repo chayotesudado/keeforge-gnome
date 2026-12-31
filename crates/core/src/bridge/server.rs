@@ -1,11 +1,15 @@
 //! The local sockets browsers' hosts connect to, and the pairing limits. Runs on its
 //! own threads; whatever needs the user goes to the app as an [`Event`].
 use super::{
-    handler::{failure, Handler, Outcome, Proposal, Registry, Save},
+    handler::{failure, Handler, Outcome, Proposal, Refusal, Registry, Save},
+    passkeys::{registration, Answer, Destination, Plan, Question, Request},
     session::{client_id, Fault, Host, Key, Session, Step},
     MAX_TO_APP, SOCKET_NAME,
 };
-use crate::vault::{EntryDraft, Uuid};
+use crate::{
+    passkey::PasskeyFields,
+    vault::{EntryDraft, Uuid},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -49,6 +53,9 @@ pub enum Event {
     Withdraw { ticket: u64 },
     /// Write a confirmed login, then answer whether that worked.
     Save { db: Uuid, draft: EntryDraft, done: mpsc::Sender<bool> },
+    AskPasskey { ticket: u64, question: Question, answer: mpsc::Sender<Answer> },
+    /// Store a new passkey, then answer whether that worked.
+    SavePasskey { db: Uuid, destination: Destination, passkey: PasskeyFields, done: mpsc::Sender<bool> },
     Reveal { db: Uuid, entry: Uuid },
     Unlock { db: Option<Uuid> },
     /// The list of paired browsers changed.
@@ -74,6 +81,8 @@ struct Shared {
     gate: Mutex<PairingGate>,
     /// Only one save question is shown, whichever browser asks.
     asking_save: AtomicBool,
+    /// The same for passkeys.
+    asking_passkey: AtomicBool,
     connections: Mutex<HashMap<u64, Arc<Connection>>>,
     count: AtomicUsize,
     next: AtomicU64,
@@ -112,6 +121,7 @@ impl Server {
             browsers: Mutex::new(browsers),
             gate: Default::default(),
             asking_save: AtomicBool::new(false),
+            asking_passkey: AtomicBool::new(false),
             connections: Default::default(),
             count: AtomicUsize::new(0),
             next: AtomicU64::new(1),
@@ -262,8 +272,12 @@ impl Connection {
     }
     /// Waits for the user, giving up when the browser leaves or time runs out.
     fn wait<T>(&self, answer: &mpsc::Receiver<T>) -> Option<T> {
+        self.wait_unless(answer, &AtomicBool::new(false))
+    }
+    /// The same, giving up also when `cancelled` is set.
+    fn wait_unless<T>(&self, answer: &mpsc::Receiver<T>, cancelled: &AtomicBool) -> Option<T> {
         let end = Instant::now() + ANSWER;
-        while Instant::now() < end && !self.closed.load(Ordering::SeqCst) {
+        while Instant::now() < end && !self.closed.load(Ordering::SeqCst) && !cancelled.load(Ordering::SeqCst) {
             match answer.recv_timeout(Duration::from_millis(100)) {
                 Ok(v) => return Some(v),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -385,6 +399,15 @@ fn perform(shared: &Arc<Shared>, connection: &Arc<Connection>, step: Step) -> bo
                     (shared.events)(Event::Unlock { db });
                     connection.reply(&reply)
                 }
+                Ok(Outcome::AskPasskey(request)) => {
+                    let (shared, connection) = (shared.clone(), connection.clone());
+                    thread::spawn(move || {
+                        let result = ask_passkey(&shared, &connection, &request);
+                        let reply = connection.handler.lock().unwrap().finish_passkey(request.id, result);
+                        connection.reply(&reply);
+                    });
+                    true
+                }
                 Ok(Outcome::AskSave(save)) => {
                     let (shared, connection) = (shared.clone(), connection.clone());
                     thread::spawn(move || ask_save(&shared, &connection, save));
@@ -445,4 +468,73 @@ fn ask_save(shared: &Arc<Shared>, connection: &Arc<Connection>, save: Save) {
     });
     let reply = connection.handler.lock().unwrap().finish_save(&save, result);
     connection.reply(&reply);
+}
+
+/// Gives the only place for a passkey question back.
+struct PasskeyTurn<'a>(&'a AtomicBool);
+impl<'a> PasskeyTurn<'a> {
+    fn take(slot: &'a AtomicBool) -> Option<Self> {
+        // A question that was just withdrawn takes a moment to go.
+        let end = Instant::now() + Duration::from_secs(1);
+        while slot.swap(true, Ordering::SeqCst) {
+            if Instant::now() >= end {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Some(PasskeyTurn(slot))
+    }
+}
+impl Drop for PasskeyTurn<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn ask_passkey(shared: &Arc<Shared>, connection: &Arc<Connection>, request: &Request) -> Result<Value, Refusal> {
+    let _turn = PasskeyTurn::take(&shared.asking_passkey).ok_or("rate-limited")?;
+    let gone = || connection.closed.load(Ordering::SeqCst) || request.cancelled.load(Ordering::SeqCst);
+    let databases = || shared.registry.lock().unwrap().clone();
+    let ask = |question: Question| {
+        let ticket = shared.next.fetch_add(1, Ordering::SeqCst);
+        let (answer, answered) = mpsc::channel();
+        (shared.events)(Event::AskPasskey { ticket, question, answer });
+        let choice = connection.wait_unless(&answered, &request.cancelled);
+        if choice.is_none() {
+            (shared.events)(Event::Withdraw { ticket });
+        }
+        match choice {
+            Some(Answer::Choose(i)) if !gone() => Ok(i),
+            Some(Answer::Elsewhere) => Err("elsewhere"),
+            _ => Err("declined"),
+        }
+    };
+    let (mut plan, mut question) = request.plan(&databases())?;
+    if matches!(plan, Plan::Unlock) {
+        ask(question)?;
+        (shared.events)(Event::Unlock { db: None });
+        let end = Instant::now() + ANSWER;
+        while !databases().iter().any(|d| d.vault.is_some()) {
+            if gone() || Instant::now() >= end {
+                return Err("declined");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        (plan, question) = request.plan(&databases())?;
+    }
+    let chosen = ask(question)?;
+    match plan {
+        Plan::Unlock => Err("locked"), // locked again at once
+        Plan::Exists => Err("exists"),
+        Plan::SignIn(rows) => request.sign(&databases(), *rows.get(chosen).ok_or("declined")?),
+        Plan::Create(places) => {
+            let place = *places.get(chosen).ok_or("declined")?;
+            let (mut made, destination) = request.make(&databases(), place)?;
+            let (done, finished) = mpsc::channel();
+            let passkey = PasskeyFields(std::mem::take(&mut made.fields.0));
+            (shared.events)(Event::SavePasskey { db: place.0, destination, passkey, done });
+            // The site hears of the passkey only once it is in the file.
+            if finished.recv() == Ok(true) { Ok(registration(&made)) } else { Err("save-failed") }
+        }
+    }
 }

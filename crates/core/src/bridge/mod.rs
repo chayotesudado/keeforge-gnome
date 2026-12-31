@@ -1,12 +1,15 @@
 //! The app side of KeeForge's browser bridge, protocol version 1
-//! (upstream `docs/browser-bridge-protocol.md`, sections 1 to 8).
+//! (upstream `docs/browser-bridge-protocol.md`, sections 1 to 8), and its addition for passkeys.
 pub mod handler;
+pub mod passkeys;
 pub mod server;
 pub mod session;
 
 pub use handler::{OpenDatabase, Proposal, Registry};
 pub use server::{Event, PairedBrowser, Server};
 
+/// This app's own add-on, in the folder `addon`.
+pub const PASSKEY_EXTENSION: &str = "keeforge-passkeys@chayotesudado.github.io";
 pub const HOST_NAME: &str = "com.keevault.browser";
 pub const FIREFOX_EXTENSION: &str = "browser-extension@keeforge.com";
 /// Beside the host program, because a sandboxed browser may see no other folder.

@@ -179,6 +179,7 @@ fn exercise(v: &Vault, r: &mut StdRng) {
     let ids: Vec<_> = v.root().all_entries().iter().map(|e| e.uuid()).collect();
     for e in v.root().all_entries() {
         (e.modified(), e.created(), e.is_expired(), e.tags(), e.urls(), e.attachments(), e.has_passkey());
+        keeforge_core::passkey::Passkey::from_entry(&e).map(|p| p.sign(b"c", "https://example.com").is_some());
         e.otp().map(|o| (o.code(), o.seconds_left()));
         refs::resolve(&v, e.username(), false);
         refs::resolve(&v, e.password(), true);

@@ -1,5 +1,5 @@
 use crate::ignore;
-use crate::{app::App, browsers::{ADDON, TARGETS}, window::{flat, row}};
+use crate::{app::App, browsers::{ADDON, RELEASES, TARGETS}, window::{flat, row}};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::{cell::RefCell, rc::Rc};
@@ -42,7 +42,7 @@ pub fn show(app: &Rc<App>, parent: &adw::ApplicationWindow) {
     dialog.add(&security);
 
     let page = adw::PreferencesPage::builder().title("Browsers").icon_name("web-browser-symbolic").name("browsers").build();
-    let setup = adw::PreferencesGroup::builder().title("Fill Logins In").description("Turn on your browser, restart it, then pair it from the KeeForge add-on.").build();
+    let setup = adw::PreferencesGroup::builder().title("Fill Logins In").description("Turn on your browser, restart it, then pair it from each KeeForge add-on you use.").build();
     for t in &TARGETS {
         let available = t.is_available();
         let r = adw::SwitchRow::builder().title(t.name).subtitle(if available { t.detail } else { "Not found" }).sensitive(available).active(s.browsers.iter().any(|b| b == t.id)).build();
@@ -70,12 +70,17 @@ pub fn show(app: &Rc<App>, parent: &adw::ApplicationWindow) {
         });
         setup.add(&r);
     }
-    let addon = row("Get the Firefox Add-on", "addons.mozilla.org");
-    addon.set_activatable(true);
-    addon.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
-    let weak = parent.downgrade();
-    addon.connect_activated(move |_| gtk::UriLauncher::new(ADDON).launch(weak.upgrade().as_ref(), gio::Cancellable::NONE, |_| {}));
-    setup.add(&addon);
+    for (title, subtitle, address) in [
+        ("Get the Firefox Add-on", "For passwords and codes, from addons.mozilla.org", ADDON),
+        ("Get the Passkey Add-on", "To sign in with passkeys, from this app’s releases on GitHub", RELEASES),
+    ] {
+        let addon = row(title, subtitle);
+        addon.set_activatable(true);
+        addon.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
+        let weak = parent.downgrade();
+        addon.connect_activated(move |_| gtk::UriLauncher::new(address).launch(weak.upgrade().as_ref(), gio::Cancellable::NONE, |_| {}));
+        setup.add(&addon);
+    }
     page.add(&setup);
 
     let paired = adw::PreferencesGroup::builder().title("Paired Browsers").build();

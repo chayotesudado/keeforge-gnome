@@ -279,7 +279,7 @@ fn pair_fill_and_save_over_a_socket() {
     assert_eq!(c.receive()["ok"], true);
     assert_eq!(code, *shown.lock().unwrap());
     let hello = c.hello();
-    assert_eq!((s(&hello, "app"), &hello["features"]), ("9.9", &json!(["generate", "save"])));
+    assert_eq!((s(&hello, "app"), &hello["features"]), ("9.9", &json!(["generate", "save", "passkeys"])));
     assert_eq!(c.ask(json!({"id": 1, "type": "status"}))["unlocked"], 1);
 
     let want = json!({"id": 2, "type": "credential", "entry": entry.to_string(), "db": db.to_string(), "origin": "https://example.com"});
@@ -433,5 +433,215 @@ fn a_hostile_program_gets_nowhere() {
         std::thread::sleep(Duration::from_millis(50));
     }
     drop((idle, server));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Creating a passkey and signing in with it, and every way in which that must not work.
+#[test]
+fn passkeys_over_a_socket() {
+    use keeforge_core::{bridge::passkeys::*, passkey::{decode, encode, Passkey}};
+    use std::sync::mpsc;
+    let dir = std::env::temp_dir().join(format!("keeforge-passkeys-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut vault = Vault::create("Mine");
+    let login = |title: &str, user: &str, url: &str| EntryDraft { title: title.into(), username: user.into(), password: "pw".into(), url: url.into(), ..Default::default() };
+    vault.add_entry(vault.root().uuid(), &login("Other", "ada", "https://other.example")).unwrap();
+    let existing = vault.add_entry(vault.root().uuid(), &login("Ex", "Ada", "https://example.com")).unwrap();
+    let db = Uuid::random();
+    let registry: Registry = Arc::new(Mutex::new(vec![OpenDatabase { id: db, name: "Mine".into(), vault: Some(Arc::new(vault)), fill: true, busy: false }]));
+    let (reg, friend) = (registry.clone(), StaticSecret::random_from_rng(rand::rngs::OsRng));
+    let known = PublicKey::from(&friend).to_bytes();
+    // Questions go to the test, which answers them.
+    let (ask, asked) = mpsc::channel::<(u64, Option<(Question, mpsc::Sender<Answer>)>)>();
+    let ask = Mutex::new(ask);
+    let server = Server::new(StaticSecret::from([9; 32]), "9.9", registry.clone(), vec![PairedBrowser { name: "F".into(), key: known, paired: 0 }], String::new, move |e| match e {
+        Event::AskPasskey { ticket, question, answer } => ask.lock().unwrap().send((ticket, Some((question, answer)))).unwrap(),
+        Event::Withdraw { ticket } => ask.lock().unwrap().send((ticket, None)).unwrap(),
+        Event::SavePasskey { destination, passkey, done, .. } => {
+            let mut all = reg.lock().unwrap();
+            let mut v = (**all[0].vault.as_ref().unwrap()).clone();
+            let saved = destination.save(&mut v, &passkey).is_ok();
+            all[0].vault = Some(Arc::new(v));
+            done.send(saved).unwrap();
+        }
+        Event::Unlock { .. } => {}
+        _ => panic!("nothing else may be asked"),
+    });
+    server.listen(&dir).unwrap();
+    let connect = || {
+        let mut c = Client::connect(&dir.join(SOCKET_NAME));
+        (c.secret, c.app) = (friend.clone(), PublicKey::from(&StaticSecret::from([9; 32])).to_bytes());
+        assert_eq!(c.hello()["t"], "hello");
+        c
+    };
+    let next = || asked.recv_timeout(Duration::from_secs(5)).expect("a question");
+    // Asks on its own connection, so that rate limits stay out of the way.
+    let start = |v: Value| {
+        let mut c = connect();
+        std::thread::spawn(move || c.ask(v))
+    };
+    let answered = |v: Value, a: Answer| {
+        let reply = start(v);
+        let (_, question) = next();
+        let (question, answer) = question.unwrap();
+        answer.send(a).unwrap();
+        (question, reply.join().unwrap())
+    };
+    let get = |origin: &str, rp: Value, allow: Value| json!({"id": 1, "type": "passkey-get", "origin": origin, "rpId": rp, "challenge": encode(b"c2"), "allow": allow, "active": true});
+    let create = |origin: &str, user: &str, exclude: Value| json!({"id": 1, "type": "passkey-create", "origin": origin, "rpId": null, "username": user, "user": encode(b"u1"),
+        "challenge": encode(b"c1"), "algorithms": [-8, -7], "exclude": exclude, "active": true});
+    let site = "https://example.com";
+
+    // Nothing here yet: no question.
+    assert_eq!(connect().ask(get(site, json!(null), json!([])))["error"], "no-match");
+
+    // The login with the same user name is suggested; the other site's is not offered.
+    let (q, r) = answered(create(site, "ada", json!([])), Answer::Cancel);
+    let Question::Create { places, suggested, username, .. } = q else { panic!() };
+    assert_eq!((places.len(), suggested, places[1].title.as_str(), username.as_str()), (2, 1, "Ex", "ada"));
+    assert_eq!(r["error"], "declined");
+    let (_, r) = answered(create(site, "ada", json!([])), Answer::Elsewhere);
+    assert_eq!(r["error"], "elsewhere");
+    assert_eq!(connect().ask(get(site, json!(null), json!([])))["error"], "no-match");
+    let (_, made) = answered(create(site, "ada", json!([])), Answer::Choose(1));
+    assert_eq!(made["ok"], true, "{made}");
+    let id = s(&made, "credential").to_owned();
+    let vault = registry.lock().unwrap()[0].vault.clone().unwrap();
+    let e = vault.entry(existing).unwrap();
+    assert_eq!((encode(&Passkey::from_entry(&e).unwrap().id), e.password()), (id.clone(), "pw"));
+
+    // The site names it as one it knows.
+    let (q, r) = answered(create(site, "ada", json!([id])), Answer::Choose(0));
+    assert_eq!((q, &r["error"]), (Question::Exists { host: "example.com".into() }, &json!("exists")));
+    // A second one gets an item of its own.
+    let (q, r) = answered(create("https://login.example.com", "bob", json!([])), Answer::Choose(0));
+    assert!(matches!(q, Question::Create { ref places, .. } if places.len() == 1) && r["ok"] == true);
+    let vault = registry.lock().unwrap()[0].vault.clone().unwrap();
+    let new = vault.root().entries().find(|e| e.username() == "bob").unwrap();
+    assert!(new.history().is_empty() && new.url() == "https://login.example.com" && Passkey::from_entry(&new).is_some());
+
+    // A long challenge is fine. An empty ID matches nothing, and does not turn a list into "any".
+    let mut long = get(site, json!(null), json!(["", id]));
+    long["challenge"] = json!(encode(&[7; 20_000]));
+    let (q, r) = answered(long, Answer::Choose(0));
+    assert!(matches!(q, Question::SignIn { ref passkeys, .. } if passkeys.len() == 1) && r["ok"] == true, "{r}");
+    assert_eq!(connect().ask(get(site, json!(null), json!([""])))["error"], "no-match");
+    let mut huge = get(site, json!(null), json!([]));
+    huge["challenge"] = json!(encode(&[7; 32_769]));
+    assert_eq!(connect().ask(huge)["error"], "bad-request");
+
+    // Signing in, checked as the site would.
+    let (q, r) = answered(get("https://www.example.com", json!("example.com"), json!([])), Answer::Choose(0));
+    assert!(matches!(q, Question::SignIn { ref passkeys, .. } if passkeys.len() == 1 && passkeys[0].title == "ada"));
+    assert_eq!((s(&r, "credential"), decode(s(&r, "user")).unwrap()), (id.as_str(), b"u1".to_vec()));
+    let b = |k: &str| decode(s(&r, k)).unwrap();
+    let client: Value = serde_json::from_slice(&b("clientData")).unwrap();
+    assert_eq!((s(&client, "type"), s(&client, "challenge"), s(&client, "origin")), ("webauthn.get", encode(b"c2").as_str(), "https://www.example.com"));
+    {
+        use p256::{ecdsa::{signature::Verifier, Signature, VerifyingKey}, pkcs8::DecodePublicKey};
+        use sha2::{Digest, Sha256};
+        let key = VerifyingKey::from_public_key_der(&decode(s(&made, "publicKey")).unwrap()).unwrap();
+        key.verify(&[b("authenticatorData"), Sha256::digest(b("clientData")).to_vec()].concat(), &Signature::from_der(&b("signature")).unwrap()).unwrap();
+    }
+
+    // Other sites, and IDs that are not here, get nothing and ask nothing.
+    for (origin, rp, allow, error) in [
+        ("https://evil.example", json!("example.com"), json!([]), "bad-origin"),
+        ("https://evil.example", json!(null), json!([id]), "no-match"),
+        ("https://example.com.evil.example", json!("example.com"), json!([]), "bad-origin"),
+        (site, json!("com"), json!([]), "bad-origin"),
+        ("http://example.com", json!(null), json!([]), "bad-origin"),
+        (site, json!(null), json!([encode(b"unknown")]), "no-match"),
+    ] {
+        assert_eq!(connect().ask(get(origin, rp, allow))["error"], error, "{origin}");
+    }
+    assert_eq!(connect().ask(create(site, "{REF:P@T:Ex}", json!([])))["error"], "bad-request");
+    // A page that acts without the user makes no passkey.
+    let mut idle = create(site, "x", json!([]));
+    idle["active"] = json!(false);
+    assert_eq!(connect().ask(idle)["error"], "denied");
+    let mut other = create(site, "x", json!([]));
+    other["algorithms"] = json!([-257]);
+    assert_eq!(connect().ask(other)["error"], "unavailable");
+
+    // A row that does not exist.
+    let (_, r) = answered(get(site, json!(null), json!([id])), Answer::Choose(9));
+    assert_eq!(r["error"], "declined");
+
+    // Locked while the question is open: the answer no longer helps.
+    let reply = start(get(site, json!(null), json!([])));
+    let (_, answer) = next().1.unwrap();
+    let vault = registry.lock().unwrap()[0].vault.take();
+    answer.send(Answer::Choose(0)).unwrap();
+    assert_eq!(reply.join().unwrap()["error"], "locked");
+    // Unlocking a database that browsers may not use would not help.
+    registry.lock().unwrap()[0].fill = false;
+    assert_eq!(connect().ask(get(site, json!(null), json!([])))["error"], "locked");
+    registry.lock().unwrap()[0].fill = true;
+    // While locked, a page may ask to sign in without a click, but not to create.
+    let mut idle = get(site, json!(null), json!([]));
+    idle["active"] = json!(false);
+    let mut idle_create = idle.clone();
+    for (k, v) in [("type", json!("passkey-create")), ("username", json!("u")), ("user", json!("dQ")), ("algorithms", json!([-7])), ("exclude", json!([]))] {
+        idle_create[k] = v;
+    }
+    assert_eq!(connect().ask(idle_create)["error"], "locked");
+    let reply = start(idle);
+    let (question, answer) = next().1.unwrap();
+    assert_eq!(question, Question::Unlock { host: "example.com".into() });
+    answer.send(Answer::Choose(0)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    registry.lock().unwrap()[0].vault = vault;
+    let (question, answer) = next().1.unwrap();
+    assert!(matches!(question, Question::SignIn { .. }));
+    answer.send(Answer::Choose(0)).unwrap();
+    assert_eq!(reply.join().unwrap()["ok"], true);
+
+    // Turned off for browsers.
+    registry.lock().unwrap()[0].fill = false;
+    assert_eq!(connect().ask(get(site, json!(null), json!([])))["error"], "no-match");
+    assert_eq!(connect().ask(create(site, "x", json!([])))["error"], "unavailable");
+    registry.lock().unwrap()[0].fill = true;
+
+    // Given up by the page: the question goes, an answer after that does nothing, and the next one works.
+    let mut c = connect();
+    let send = |c: &mut Client, v: Value| {
+        let mut nonce = [0; 12];
+        nonce[4..].copy_from_slice(&c.n.to_be_bytes());
+        let sealed = c.keys.as_ref().unwrap().0.encrypt(&nonce.into(), Payload { msg: v.to_string().as_bytes(), aad: b"msg" }).unwrap();
+        c.send(json!({"v": 1, "t": "msg", "n": c.n, "c": B64.encode(sealed)}));
+        c.n += 1;
+    };
+    let mut first = get(site, json!(null), json!([]));
+    first["id"] = json!(5);
+    send(&mut c, first.clone());
+    let (ticket, question) = next();
+    first["id"] = json!(6);
+    send(&mut c, first.clone());
+    first["id"] = json!(8);
+    send(&mut c, json!({"id": 7, "type": "passkey-cancel"}));
+    send(&mut c, first);
+    let late = question.unwrap().1;
+    let (withdrawn, nothing) = next();
+    assert!(withdrawn == ticket && nothing.is_none());
+    let _ = late.send(Answer::Choose(0));
+    next().1.unwrap().1.send(Answer::Choose(0)).unwrap();
+    let mut replies = HashMap::new();
+    for n in 0..4u64 {
+        let r = c.receive();
+        let mut nonce = [0; 12];
+        nonce[4..].copy_from_slice(&n.to_be_bytes());
+        let p = c.keys.as_ref().unwrap().1.decrypt(&nonce.into(), Payload { msg: &B64.decode(s(&r, "c")).unwrap(), aad: b"msg" }).unwrap();
+        let v: Value = serde_json::from_slice(&p).unwrap();
+        replies.insert(v["id"].as_u64().unwrap(), v);
+    }
+    assert_eq!((&replies[&5]["error"], &replies[&6]["error"], &replies[&7]["ok"], &replies[&8]["ok"]), (&json!("declined"), &json!("rate-limited"), &json!(true), &json!(true)));
+
+    // The browser goes away: so does the question.
+    send(&mut c, json!({"id": 9, "type": "passkey-get", "origin": site, "rpId": null, "challenge": "AAAA", "allow": [], "active": true}));
+    let (ticket, _question) = next();
+    drop(c);
+    assert_eq!(next().0, ticket);
+    drop(server);
     fs::remove_dir_all(dir).unwrap();
 }

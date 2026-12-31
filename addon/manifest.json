@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "KeeForge Passkeys",
+  "version": "1.0.2",
+  "description": "Sign in with the passkeys in KeeForge for GNOME, and save new ones there.",
+  "homepage_url": "https://github.com/chayotesudado/keeforge-gnome",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "keeforge-passkeys@chayotesudado.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["authenticationInfo", "browsingActivity"] }
+    }
+  },
+  "icons": { "128": "images/icon.svg" },
+  "action": { "default_title": "KeeForge Passkeys", "default_icon": "images/icon.svg" },
+  "permissions": ["nativeMessaging"],
+  "background": { "scripts": ["src/background.js"], "type": "module" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+  },
+  "content_scripts": [
+    { "matches": ["https://*/*", "http://localhost/*"], "js": ["src/content.js"], "run_at": "document_start" },
+    { "matches": ["https://*/*", "http://localhost/*"], "js": ["src/page.js"], "run_at": "document_start", "world": "MAIN" }
+  ]
+}
