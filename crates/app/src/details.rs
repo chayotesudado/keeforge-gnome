@@ -3,7 +3,7 @@ use crate::ignore;
 use crate::window::{flat, row, shortened, Window};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use keeforge_core::{refs, sites::SiteHost, vault::*};
+use keeforge_core::{refs, sites::SiteHost, template, vault::*};
 use std::rc::Rc;
 
 const HIDDEN: &str = "••••••••••";
@@ -100,7 +100,8 @@ pub fn build(w: &Rc<Window>, vault: &Vault, e: Entry) -> adw::ToolbarView {
     }
 
     let sites: Vec<_> = e.urls().into_iter().filter(|u| !u.is_empty()).collect();
-    if !sites.is_empty() {
+    let has_site = !sites.is_empty();
+    if has_site {
         let group = adw::PreferencesGroup::new();
         for url in sites {
             let (shown, hidden) = plain(url, e.is_protected("URL") && url == e.url());
@@ -123,10 +124,11 @@ pub fn build(w: &Rc<Window>, vault: &Vault, e: Entry) -> adw::ToolbarView {
 
     let custom: Vec<_> = e.custom_fields().filter(|f| f.protected || !f.name.starts_with("KP2A_URL")).collect();
     if !custom.is_empty() {
-        let group = adw::PreferencesGroup::builder().title("Other Fields").build();
+        // Without a login, as on a credit card, these are not the other fields but the main ones.
+        let group = adw::PreferencesGroup::builder().title(if any || has_site { "Other Fields" } else { "" }).build();
         for f in custom {
             let (value, hidden) = plain(f.value, f.protected);
-            group.add(&field(w, f.name, &value, hidden));
+            group.add(&field(w, template::label(f.name), &value, hidden));
         }
         page.add(&group);
     }

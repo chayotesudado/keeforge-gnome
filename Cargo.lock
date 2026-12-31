@@ -847,7 +847,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "keeforge-browser-host"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "keeforge-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "keeforge-gnome"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-channel",
  "base64",

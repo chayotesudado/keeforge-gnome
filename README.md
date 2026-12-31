@@ -6,6 +6,7 @@ An unofficial GNOME version of [KeeForge](https://github.com/KeeForge/KeeForge),
 
 - Opens and saves KeePass databases (KDBX 4) with a password, a key file, or both. KDBX 3.1 databases open read-only.
 - Keeps everything in the file that it does not know about, so other KeePass apps lose nothing.
+- Types for new items: login, credit card, bank account, identity document and secure note, with the same fields as KeeForge for Mac. They are ordinary custom fields, so other KeePass apps show them too.
 - Items, groups, tags, custom fields, attachments, verification codes, search and a password generator.
 - Fills and saves logins in Firefox, even when KeeForge's window is closed: once Firefox is turned on, KeeForge keeps running in the background. Ctrl+Q quits it, and Preferences → Browsers can turn this off.
 - Locks after 10 minutes without activity in KeeForge and with the screen, and clears copied passwords after 30 seconds. Both times can be changed.
@@ -14,9 +15,9 @@ Each change is saved at once. The file is read again first, so changes that anot
 
 ## Install
 
-Download `KeeForge-1.0.0-x86_64.flatpak` from [Releases](https://github.com/chayotesudado/keeforge-gnome/releases) and open it with GNOME Software, or run:
+Download `KeeForge-1.1.0-x86_64.flatpak` from [Releases](https://github.com/chayotesudado/keeforge-gnome/releases) and open it with GNOME Software, or run:
 
-    flatpak install --user KeeForge-1.0.0-x86_64.flatpak
+    flatpak install --user KeeForge-1.1.0-x86_64.flatpak
 
 It needs Flatpak with the Flathub remote, which provides the GNOME 51 runtime. A downloaded file does not update itself: get new versions from Releases.
 

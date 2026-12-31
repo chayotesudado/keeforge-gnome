@@ -3,7 +3,7 @@ use crate::ignore;
 use crate::{browsers::save_generator, window::{flat, Window}};
 use adw::prelude::*;
 use gtk::glib;
-use keeforge_core::{generator::generate, otp::Otp, vault::*};
+use keeforge_core::{generator::generate, otp::Otp, template::{TemplateField, TEMPLATES}, vault::*};
 use std::{cell::RefCell, rc::Rc};
 
 struct Custom {
@@ -12,6 +12,9 @@ struct Custom {
     value: adw::EntryRow,
     protected: adw::SwitchRow,
 }
+
+/// The fields a template added. One left empty is not saved.
+type Filled = Rc<RefCell<Vec<(&'static TemplateField, adw::EntryRow)>>>;
 
 fn dialog_page(title: &str, confirm: &str) -> (adw::Dialog, adw::PreferencesPage, gtk::Button) {
     let dialog = adw::Dialog::builder().title(title).content_width(500).content_height(640).build();
@@ -62,6 +65,29 @@ fn add_custom(group: &adw::PreferencesGroup, all: &Rc<RefCell<Vec<Custom>>>, fie
     all.borrow_mut().push(Custom { row, name, value, protected });
 }
 
+/// Swaps the fields of the last template for new ones. What was filled in stays, and a name
+/// already in use is not added twice.
+fn use_fields(group: &adw::PreferencesGroup, filled: &Filled, custom: &RefCell<Vec<Custom>>, fields: &'static [TemplateField]) {
+    let mut filled = filled.borrow_mut();
+    filled.retain(|(_, row)| {
+        let keep = !row.text().is_empty();
+        if !keep {
+            group.remove(row);
+        }
+        keep
+    });
+    for f in fields {
+        if filled.iter().any(|(old, _)| old.name == f.name) || custom.borrow().iter().any(|c| c.name.text().trim() == f.name) {
+            continue;
+        }
+        let row = if f.protected { adw::PasswordEntryRow::new().upcast() } else { adw::EntryRow::new() };
+        row.set_title(f.label);
+        group.add(&row);
+        filled.push((f, row));
+    }
+    group.set_visible(!filled.is_empty());
+}
+
 /// Edits the entry, or makes a new one in the selected group.
 pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
     let old = match id {
@@ -75,6 +101,8 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
     let (dialog, page, save) = dialog_page(if id.is_some() { "Edit Item" } else { "New Item" }, "_Save");
 
     let main = adw::PreferencesGroup::new();
+    let kind = adw::ComboRow::builder().title("Type").model(&gtk::StringList::new(&TEMPLATES.each_ref().map(|t| t.label))).visible(id.is_none()).build();
+    main.add(&kind);
     let title = adw::EntryRow::builder().title("Title").text(&old.title).build();
     let username = adw::EntryRow::builder().title("User Name").text(&old.username).build();
     let password = adw::PasswordEntryRow::builder().title("Password").text(&old.password).build();
@@ -93,11 +121,17 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
         }
     });
 
+    // A template's own fields are what the item is for, so they come first.
+    let template_group = adw::PreferencesGroup::builder().visible(false).build();
+    let filled: Filled = Default::default();
+    page.add(&template_group);
+
     let more = adw::PreferencesGroup::new();
     let otp = adw::PasswordEntryRow::builder().title(if had_otp { "New Verification Code Secret" } else { "Verification Code Secret" }).build();
     let remove_otp = adw::SwitchRow::builder().title("Remove Verification Code").visible(had_otp).build();
     let tags = adw::EntryRow::builder().title("Tags, Separated by Semicolons").text(&old.tags).build();
-    more.set_description(Some("The secret is the setup key a website shows when you turn on two-step verification. An otpauth:// address works too."));
+    let otp_help = "The secret is the setup key a website shows when you turn on two-step verification. An otpauth:// address works too.";
+    more.set_description(Some(otp_help));
     more.add(&otp);
     more.add(&remove_otp);
     more.add(&tags);
@@ -120,6 +154,29 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
     add.connect_clicked(move |_| ignore(weak.upgrade().map(|g| add_custom(&g, &all, ("", "", false), true))));
     fields.set_header_suffix(Some(&add));
     page.add(&fields);
+
+    let (weak_group, all, others) = (template_group.downgrade(), filled.clone(), custom.clone());
+    let (user, pass, site, code, extra) = (username.downgrade(), password.downgrade(), url.downgrade(), otp.downgrade(), more.downgrade());
+    let generated = zeroize::Zeroizing::new(old.password.clone());
+    kind.connect_selected_notify(move |kind| {
+        let (Some(group), Some(user), Some(pass), Some(site), Some(code), Some(extra)) =
+            (weak_group.upgrade(), user.upgrade(), pass.upgrade(), site.upgrade(), code.upgrade(), extra.upgrade()) else { return };
+        let Some(template) = TEMPLATES.get(kind.selected() as usize) else { return };
+        use_fields(&group, &all, &others, template.fields);
+        // The password made for a login does not belong in anything else, unless it was changed.
+        if template.login && pass.text().is_empty() {
+            pass.set_text(&generated);
+        } else if !template.login && pass.text() == generated.as_str() {
+            pass.set_text("");
+        }
+        // Hidden only while empty, so that nothing is saved unseen.
+        let show = template.login || [user.text(), pass.text(), site.text(), code.text()].iter().any(|t| !t.is_empty());
+        user.set_visible(show);
+        pass.set_visible(show);
+        site.set_visible(show);
+        code.set_visible(show);
+        extra.set_description(show.then_some(otp_help));
+    });
 
     let draft = {
         let old = old.clone();
@@ -146,7 +203,9 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
                     remove_otp.is_active().then(String::new)
                 },
                 expires: old.expires,
-                custom: custom.borrow().iter().map(|c| (c.name.text().trim().to_owned(), c.value.text().into(), c.protected.is_active())).collect(),
+                custom: filled.borrow().iter().filter(|(_, row)| !row.text().is_empty()).map(|(f, row)| (f.name.to_owned(), row.text().into(), f.protected))
+                    .chain(custom.borrow().iter().map(|c| (c.name.text().trim().to_owned(), c.value.text().into(), c.protected.is_active())))
+                    .collect(),
             }
         }
     };
@@ -196,9 +255,14 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
 
     // Closing asks first when something was typed. Locking closes without asking.
     dialog.set_can_close(false);
-    let (weak, read, original) = (Rc::downgrade(w), draft, old);
+    let (weak, read, original, pass) = (Rc::downgrade(w), draft, old, password.downgrade());
     dialog.connect_close_attempt(move |dialog| {
-        if read() == original {
+        let mut now = read();
+        // Choosing a type without a password takes the generated one away, which is no change by the user.
+        if pass.upgrade().is_some_and(|p| !p.get_visible()) {
+            now.password.clone_from(&original.password);
+        }
+        if now == original {
             dialog.force_close();
             return;
         }

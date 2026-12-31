@@ -203,3 +203,25 @@ fn references() {
     v.add_entry(root, &looped).unwrap();
     resolve(&v, "{REF:U@T:Loop}", true).unwrap(); // ends
 }
+
+#[test]
+fn templates() {
+    use keeforge_core::template::{label, TEMPLATES};
+    // The names KeeForge for Apple devices writes, with * for the protected ones.
+    let names = |i: usize| TEMPLATES[i].fields.iter().map(|f| f.name.to_owned() + if f.protected { "*" } else { "" }).collect::<Vec<_>>().join(" ");
+    assert_eq!(TEMPLATES.map(|t| t.login), [true, false, false, false, false]);
+    assert_eq!(names(0) + &names(4), "");
+    assert_eq!(names(1), "CardNumber* CardHolderName Expiry CVV* PIN*");
+    assert_eq!(names(2), "AccountHolderName BankName AccountNumber* IBAN* BIC PIN*");
+    assert_eq!(names(3), "Name DocumentNumber* IssuingAuthority IssueDate Expiry");
+    assert_eq!([label("CardNumber"), label("My Field")], ["Card Number", "My Field"]);
+
+    // A saved card reads back with its order and protection, and its number is not searched.
+    let mut v = Vault::create("x");
+    let custom: Vec<_> = TEMPLATES[1].fields.iter().map(|f| (f.name.to_owned(), format!("value of {}", f.name), f.protected)).collect();
+    let id = v.add_entry(v.root().uuid(), &EntryDraft { title: "Card".into(), custom: custom.clone(), ..Default::default() }).unwrap();
+    let v = Vault::read(&v.db.write(&key("pw")).unwrap(), &key("pw")).unwrap();
+    assert!(EntryDraft::from_entry(&v.entry(id).unwrap()).custom == custom);
+    assert_eq!(v.search("CardHolderName").len(), 1);
+    assert!(v.search("CardNumber").is_empty());
+}

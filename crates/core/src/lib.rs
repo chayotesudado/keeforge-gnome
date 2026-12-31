@@ -6,6 +6,7 @@ pub mod otp;
 pub mod refs;
 pub mod sites;
 pub mod store;
+pub mod template;
 pub mod vault;
 pub mod xml;
 
