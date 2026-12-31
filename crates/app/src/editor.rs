@@ -6,24 +6,54 @@ use gtk::glib;
 use keeforge_core::{generator::generate, otp::Otp, template::{recognise, TemplateField, TEMPLATES}, vault::*};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
+/// A row and the text it was given. GTK cuts off very long texts, so one that was not changed
+/// is saved from here, not from the row.
+#[derive(Clone)]
+struct Input {
+    row: adw::EntryRow,
+    given: Rc<zeroize::Zeroizing<String>>,
+    shown: Rc<zeroize::Zeroizing<String>>,
+}
+impl Input {
+    fn new(row: &impl IsA<adw::EntryRow>, text: &str) -> Self {
+        let row = row.clone().upcast();
+        row.set_text(text);
+        let shown = row.text();
+        if shown != text {
+            row.set_editable(false);
+            row.set_tooltip_text(Some("Too long to edit here. It is kept as it is."));
+        }
+        Input { given: Rc::new(text.to_owned().into()), shown: Rc::new(shown.to_string().into()), row }
+    }
+    fn text(&self) -> String {
+        let now = self.row.text();
+        if now == self.shown.as_str() { self.given.to_string() } else { now.into() }
+    }
+    /// Without spaces around it, if it was changed.
+    fn trimmed(&self) -> String {
+        let text = self.text();
+        if text == **self.given { text } else { text.trim().to_owned() }
+    }
+}
+
 struct Custom {
     row: adw::ExpanderRow,
-    name: adw::EntryRow,
-    value: adw::EntryRow,
+    name: Input,
+    value: Input,
     protected: adw::SwitchRow,
 }
 
 /// A field of a template. One left empty is not saved.
 struct Filled {
     name: &'static str,
-    row: adw::EntryRow,
-    protected: bool,
+    input: Input,
+    protected: Rc<Cell<bool>>,
     /// The entry already had it without a value, and keeps it.
     kept: bool,
 }
 impl Filled {
     fn is_written(&self) -> bool {
-        self.kept || !self.row.text().is_empty()
+        self.kept || !self.input.row.text().is_empty()
     }
 }
 
@@ -43,20 +73,23 @@ fn dialog_page(title: &str, confirm: &str) -> (adw::Dialog, adw::PreferencesPage
     (dialog, page, ok)
 }
 
+fn hide(value: &adw::EntryRow, on: bool) {
+    if let Some(t) = value.delegate().and_downcast::<gtk::Text>() {
+        t.set_visibility(!on);
+    }
+    // Being hidden is not enough for input methods, which may learn what is typed.
+    value.set_input_purpose(if on { gtk::InputPurpose::Password } else { gtk::InputPurpose::FreeForm });
+}
+
 fn add_custom(group: &adw::PreferencesGroup, all: &Rc<RefCell<Vec<Custom>>>, field: (&str, &str, bool), open: bool) {
     let title = |s: &str| if s.trim().is_empty() { "New Field".to_owned() } else { s.to_owned() };
     let row = adw::ExpanderRow::builder().use_markup(false).expanded(open).build();
     row.set_title(&title(field.0));
-    let name = adw::EntryRow::builder().title("Name").text(field.0).build();
-    let value = adw::EntryRow::builder().title("Value").text(field.1).build();
+    let name = adw::EntryRow::builder().title("Name").build();
+    let name_input = Input::new(&name, field.0);
+    let value = adw::EntryRow::builder().title("Value").build();
+    let value_input = Input::new(&value, field.1);
     let protected = adw::SwitchRow::builder().title("Protected").subtitle("Hidden, and left out of searches").active(field.2).build();
-    let hide = |value: &adw::EntryRow, on: bool| {
-        if let Some(t) = value.delegate().and_downcast::<gtk::Text>() {
-            t.set_visibility(!on);
-        }
-        // Being hidden is not enough for input methods, which may learn what is typed.
-        value.set_input_purpose(if on { gtk::InputPurpose::Password } else { gtk::InputPurpose::FreeForm });
-    };
     hide(&value, field.2);
     let weak = value.downgrade();
     protected.connect_active_notify(move |p| ignore(weak.upgrade().map(|v| hide(&v, p.is_active()))));
@@ -75,30 +108,42 @@ fn add_custom(group: &adw::PreferencesGroup, all: &Rc<RefCell<Vec<Custom>>>, fie
     row.add_row(&value);
     row.add_row(&protected);
     group.add(&row);
-    all.borrow_mut().push(Custom { row, name, value, protected });
+    all.borrow_mut().push(Custom { row, name: name_input, value: value_input, protected });
 }
 
 /// Swaps the fields of the last template for new ones. What was filled in stays, and a name
-/// already in use is not added twice. `present` are the entry's own values and their protection.
-fn use_fields(group: &adw::PreferencesGroup, filled: &RefCell<Vec<Filled>>, custom: &RefCell<Vec<Custom>>, fields: &'static [TemplateField], present: &[(String, String, bool)]) {
+/// already in use is not added twice. `present` are the fields the entry came with: their
+/// protection stays, and `values` says whether to put their values in.
+fn use_fields(group: &adw::PreferencesGroup, filled: &RefCell<Vec<Filled>>, custom: &RefCell<Vec<Custom>>, fields: &'static [TemplateField], present: &[(String, String, bool)], values: bool) {
     let mut filled = filled.borrow_mut();
     filled.retain(|f| {
         if !f.is_written() {
-            group.remove(&f.row);
+            group.remove(&f.input.row);
         }
         f.is_written()
     });
     for f in fields {
-        if filled.iter().any(|old| old.name == f.name) || custom.borrow().iter().any(|c| c.name.text().trim() == f.name) {
+        if filled.iter().any(|old| old.name == f.name) || custom.borrow().iter().any(|c| c.name.row.text().trim() == f.name) {
             continue;
         }
         let own = present.iter().find(|p| p.0 == f.name);
         let protected = own.map_or(f.protected, |p| p.2);
         let row = if protected { adw::PasswordEntryRow::new().upcast() } else { adw::EntryRow::new() };
         row.set_title(f.label);
-        row.set_text(own.map_or("", |p| &p.1));
+        let input = Input::new(&row, own.filter(|_| values).map_or("", |p| &p.1));
+        let protected = Rc::new(Cell::new(protected));
+        if f.protected && !protected.get() {
+            // Another app may have left it open.
+            let lock = gtk::ToggleButton::builder().icon_name("channel-secure-symbolic").tooltip_text("Protected").css_classes(["flat"]).valign(gtk::Align::Center).build();
+            let (weak, on) = (row.downgrade(), protected.clone());
+            lock.connect_toggled(move |b| {
+                on.set(b.is_active());
+                ignore(weak.upgrade().map(|r| hide(&r, b.is_active())));
+            });
+            row.add_suffix(&lock);
+        }
         group.add(&row);
-        filled.push(Filled { name: f.name, row, protected, kept: own.is_some_and(|p| p.1.is_empty()) });
+        filled.push(Filled { name: f.name, input, protected, kept: own.is_some_and(|p| p.1.is_empty()) });
     }
     group.set_visible(!filled.is_empty());
 }
@@ -118,12 +163,13 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
     let main = adw::PreferencesGroup::new();
     let kind = adw::ComboRow::builder().title("Type").model(&gtk::StringList::new(&TEMPLATES.each_ref().map(|t| t.label))).selected(start as u32).build();
     main.add(&kind);
-    let title = adw::EntryRow::builder().title("Title").text(&old.title).build();
-    let username = adw::EntryRow::builder().title("User Name").text(&old.username).build();
-    let password = adw::PasswordEntryRow::builder().title("Password").text(&old.password).build();
+    let title = adw::EntryRow::builder().title("Title").build();
+    let username = adw::EntryRow::builder().title("User Name").build();
+    let password = adw::PasswordEntryRow::builder().title("Password").build();
     let make = flat("view-refresh-symbolic", "Generate Password…");
     password.add_suffix(&make);
-    let url = adw::EntryRow::builder().title("Website").text(&old.url).input_purpose(gtk::InputPurpose::Url).build();
+    let url = adw::EntryRow::builder().title("Website").input_purpose(gtk::InputPurpose::Url).build();
+    let inputs = [Input::new(&title, &old.title), Input::new(&username, &old.username), Input::new(&password, &old.password), Input::new(&url, &old.url)];
     main.add(&title);
     main.add(&username);
     main.add(&password);
@@ -174,11 +220,12 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
     // Whether the form, not the user, emptied the password.
     let taken = Rc::new(Cell::new(false));
     let taken_away = taken.clone();
-    let apply = move |selected: u32, present: &[(String, String, bool)]| {
+    let present = old.custom.clone();
+    let apply = move |selected: u32, values: bool| {
         let (Some(group), Some(user), Some(pass), Some(site), Some(code), Some(extra)) =
             (weak_group.upgrade(), user.upgrade(), pass.upgrade(), site.upgrade(), code.upgrade(), extra.upgrade()) else { return };
         let Some(template) = TEMPLATES.get(selected as usize) else { return };
-        use_fields(&group, &all, &others, template.fields, present);
+        use_fields(&group, &all, &others, template.fields, &present, values);
         // The password made for a login does not belong in anything else, unless it was changed.
         if let Some(generated) = &generated {
             if template.login {
@@ -198,7 +245,7 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
         code.set_visible(show);
         extra.set_description(show.then_some(otp_help));
     };
-    apply(start as u32, &old.custom);
+    apply(start as u32, true);
     // Whatever the type did not take. A name found twice keeps its second place here.
     let mut taken_names: Vec<_> = filled.borrow().iter().map(|f| f.name).collect();
     for (n, v, p) in &old.custom {
@@ -207,19 +254,20 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
             None => add_custom(&fields, &custom, (n, v, *p), false),
         }
     }
-    kind.connect_selected_notify(move |kind| apply(kind.selected(), &[]));
+    kind.connect_selected_notify(move |kind| apply(kind.selected(), false));
 
     let draft = {
         let old = old.clone();
-        let (title, username, password, url, otp, remove_otp, tags, notes) = (title.clone(), username.clone(), password.clone(), url.clone(), otp.clone(), remove_otp.clone(), tags.clone(), notes.clone());
+        let [title, username, password, url] = inputs;
+        let (otp, remove_otp, tags, notes) = (otp.clone(), remove_otp.clone(), tags.clone(), notes.clone());
         move || {
             let buffer = notes.buffer();
             let secret = otp.text().trim().to_owned();
             EntryDraft {
-                title: title.text().into(),
-                username: username.text().into(),
-                password: password.text().into(),
-                url: url.text().trim().into(),
+                title: title.text(),
+                username: username.text(),
+                password: password.text(),
+                url: url.trimmed(),
                 notes: buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).into(),
                 tags: tags.text().into(),
                 otp: if !secret.is_empty() {
@@ -234,8 +282,8 @@ pub fn entry(w: &Rc<Window>, id: Option<Uuid>) {
                     remove_otp.is_active().then(String::new)
                 },
                 expires: old.expires,
-                custom: filled.borrow().iter().filter(|f| f.is_written()).map(|f| (f.name.to_owned(), f.row.text().into(), f.protected))
-                    .chain(custom.borrow().iter().map(|c| (c.name.text().trim().to_owned(), c.value.text().into(), c.protected.is_active())))
+                custom: filled.borrow().iter().filter(|f| f.is_written()).map(|f| (f.name.to_owned(), f.input.text(), f.protected.get()))
+                    .chain(custom.borrow().iter().map(|c| (c.name.trimmed(), c.value.text(), c.protected.is_active())))
                     .collect(),
             }
         }
