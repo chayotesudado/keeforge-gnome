@@ -10,12 +10,14 @@ ID=io.github.chayotesudado.KeeForge REMOTE=keeforge-local BUILD=.flatpak TARGET=
 host() { if [[ -e /run/.containerenv ]]; then host-spawn "$@"; else command "$@"; fi; }
 flatpak() { host flatpak "$@"; }
 
-scripts/sdk.sh cargo build --release --locked -p keeforge-gnome
+# Keeps the name of this folder, and so of the user, out of the programs.
+REMAP="--remap-path-prefix=$PWD=."
+scripts/sdk.sh env RUSTFLAGS="$REMAP" cargo build --release --locked -p keeforge-gnome
 # Static, because it runs inside the browser's sandbox, whose libraries are not ours.
 # The SDK has no static libm. The host uses none of it, so an empty one satisfies the linker.
 mkdir -p target/sdk/stub
 scripts/sdk.sh ar rcs target/sdk/stub/libm.a
-scripts/sdk.sh env RUSTFLAGS="-C target-feature=+crt-static -L native=$PWD/target/sdk/stub" cargo build --release --locked -p keeforge-browser-host --target "$TARGET"
+scripts/sdk.sh env RUSTFLAGS="$REMAP -C target-feature=+crt-static -L native=$PWD/target/sdk/stub" cargo build --release --locked -p keeforge-browser-host --target "$TARGET"
 
 rm -rf "$BUILD/app"
 mkdir -p "$BUILD"

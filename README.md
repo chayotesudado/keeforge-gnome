@@ -12,7 +12,13 @@ Each change is saved at once. The file is read again first, so changes that anot
 
 ## Install
 
-You need Flatpak with the Flathub remote.
+Download `KeeForge-1.0.0-x86_64.flatpak` from [Releases](https://github.com/chayotesudado/keeforge-gnome/releases) and open it with GNOME Software, or run:
+
+    flatpak install --user KeeForge-1.0.0-x86_64.flatpak
+
+It needs Flatpak with the Flathub remote, which provides the GNOME 51 runtime. A downloaded file does not update itself: get new versions from Releases.
+
+## Build it yourself
 
     flatpak install --user flathub org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08
     ./install.sh
@@ -36,6 +42,10 @@ While a database is unlocked, a paired browser gets the logins that match the pa
 
 Passkeys, cloud and WebDAV sync, hardware keys, saving KDBX 3.1, website icons, changing the master password, making a database with a key file, showing an item's history, importing, translations, and browsers other than Firefox.
 
+## Security
+
+There has been no independent audit. Keep a backup of your database. While KeeForge is unlocked, a paired browser can ask for logins without a question each time. A malicious program that runs outside a sandbox under your account can get around the protections.
+
 ## How it fits together
 
 | Part | What it does |
@@ -52,5 +62,7 @@ Firefox may run in its own Flatpak sandbox, where it cannot start programs of th
     scripts/sdk.sh cargo check -p keeforge-gnome   # the app, inside the GNOME SDK
 
 ## License
+
+This repository is a fork of KeeForge on GitHub. The GNOME app is on the `gnome` branch and shares no history with the Apple app on `main`.
 
 GPL-3.0-only, like KeeForge. The name, icon and test databases come from that project.
